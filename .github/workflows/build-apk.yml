@@ -1,0 +1,62 @@
+name: Build Debug APK
+on:
+  workflow_dispatch:
+    inputs:
+      java_version:
+        description: JDK version
+        type: choice
+        options: ['17', '21']
+        default: '17'
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ inputs.java_version }}
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Build debug APK
+        run: |
+          test -f gradle/wrapper/gradle-wrapper.jar || { echo "::error::Missing Gradle Wrapper JAR"; exit 1; }
+          bash ./gradlew --no-daemon :app:assembleDebug
+      - name: Locate APKs
+        id: files
+        run: |
+          mapfile -d '' -t apks < <(find app/build/outputs/apk -type f -name '*.apk' -print0)
+          (( ${#apks[@]} > 0 )) || { echo "::error::No APK generated"; exit 1; }
+          echo "count=${#apks[@]}" >> "$GITHUB_OUTPUT"
+          if (( ${#apks[@]} == 1 )); then
+            cp -- "${apks[0]}" "$RUNNER_TEMP/app-debug.apk"
+          fi
+      - name: Upload APK directly
+        if: steps.files.outputs.count == '1'
+        id: single
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/app-debug.apk
+          archive: false
+          retention-days: 14
+          if-no-files-found: error
+      - name: Upload multiple APKs as ZIP
+        if: steps.files.outputs.count != '1'
+        id: multiple
+        uses: actions/upload-artifact@v7
+        with:
+          name: debug-apks
+          path: app/build/outputs/apk/**/*.apk
+          retention-days: 14
+          if-no-files-found: error
+      - name: Add download link
+        env:
+          LINK: ${{ steps.single.outputs.artifact-url || steps.multiple.outputs.artifact-url }}
+        run: echo "[Download APK / ZIP]($LINK)" >> "$GITHUB_STEP_SUMMARY"
